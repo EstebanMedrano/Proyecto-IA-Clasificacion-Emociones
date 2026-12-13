@@ -1,0 +1,342 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-nodecimaldot,es-noshorthands,es-tabla]{babel}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\newcounter{algcount}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Clasificación de Estados Emocionales en Adolescentes Mediante Visión Artificial Multimodal para el Apoyo en Salud Mental}
+
+\author{\IEEEauthorblockN{Victor Esteban Medrano Zeballos}
+\IEEEauthorblockA{\textit{Departamento de Ingeniería y Ciencias Exactas, Carrera de Ingeniería de Sistemas} \\
+\textit{Universidad Católica Boliviana ``San Pablo'' (UCB)}\\
+Cochabamba, Bolivia \\
+victor.medrano.z@ucb.edu.bo}
+}
+
+\maketitle
+
+\renewcommand{\abstractname}{Resumen}
+\renewcommand{\IEEEkeywordsname}{Palabras clave}
+
+\begin{abstract}
+Uno de cada siete adolescentes de 10 a 19 años presenta algún trastorno mental y la mayoría de los casos no llega a detectarse a tiempo. Este trabajo plantea un sistema de visión artificial multimodal que funcione como herramienta de alerta temprana, y no como diagnóstico clínico, a partir de dos fuentes visuales: la malla facial y la postura esquelética del tren superior. En lugar de procesar la imagen completa, cada fotograma se reduce con MediaPipe a un vector de 140 coordenadas normalizadas, lo que vuelve al modelo liviano y evita almacenar imágenes del rostro. Se presentan tres aportes: (i) el diseño del flujo de extracción y fusión de características; (ii) un algoritmo base reproducible, un perceptrón multicapa con activación ReLU, salida Softmax y optimizador Adam, evaluado frente a una línea de azar y a la regresión Softmax; y (iii) una arquitectura híbrida CNN-1D + LSTM con un protocolo de evaluación independiente del sujeto sobre RAVDESS. En esta etapa el flujo de entrenamiento se validó con datos simulados de cuatro clases: el algoritmo base alcanzó 62,5\,\% $\pm$ 1,6\,\% de exactitud en validación cruzada de cinco particiones (60,0\,\% en la partición fija 80/20), frente a 50,5\,\% de la regresión Softmax y 26,3\,\% del azar; al ajustar la regularización $L_2$ con validación cruzada anidada llegó a 75,9\,\% $\pm$ 0,7\,\%, y mantuvo su desempeño tras cuantizar sus pesos a 8 bits, con un tamaño 3,9 veces menor. Estas cifras verifican el funcionamiento del flujo, no el reconocimiento de emociones reales, cuya evaluación queda definida como el siguiente paso.
+\end{abstract}
+
+\begin{IEEEkeywords}
+reconocimiento de emociones, visión por computadora, salud mental, adolescentes, MediaPipe, perceptrón multicapa, CNN, LSTM, análisis multimodal.
+\end{IEEEkeywords}
+
+\section{Introducción}
+
+En los últimos años la salud mental dejó de ser un tema tabú y pasó a discutirse abiertamente, sobre todo entre jóvenes, que hoy experimentan niveles altos de estrés, ansiedad, depresión y presión social. Según la Organización Mundial de la Salud, a nivel global uno de cada siete adolescentes de 10 a 19 años vive con un trastorno mental, lo que representa el 15\,\% de la carga de enfermedad en ese grupo de edad~\cite{who2025}. El problema no es solo la cantidad de casos, sino que muchos se identifican tarde, cuando la intervención ya es más costosa y menos efectiva.
+
+Identificar estos síntomas requiere personal especializado capaz de leer expresiones, gestos y lenguaje corporal, algo muy humano y difícil de escalar a todos los colegios. Las herramientas de reconocimiento facial actuales tampoco resuelven el problema: la mayoría trabaja con imágenes estáticas del rostro, ignora la postura del cuerpo y pierde precisión fuera del laboratorio~\cite{pereira2024,arabian2024}. A esto se suma que los modelos más precisos suelen necesitar GPU, un recurso poco disponible en instituciones educativas de nuestro medio.
+
+Frente a este contexto se formula la siguiente pregunta de investigación: \textit{¿es posible construir un clasificador de estados emocionales que combine la malla facial y la postura esquelética, que funcione en una computadora de gama media y que pueda evaluarse de forma independiente del sujeto, como base de una herramienta de alerta temprana para adolescentes?} Cabe recalcar que en este trabajo el análisis multimodal se define solo como la fusión de dos fuentes visuales, rostro y cuerpo; no se incluyen audio ni texto. El sistema tampoco pretende tener la última palabra: genera indicadores visuales de tristeza o ansiedad para que un profesional de psicología emita el veredicto.
+
+Las contribuciones del artículo son: (1) un flujo de extracción de 70 puntos clave por fotograma (57 faciales y 13 corporales) con normalización por la distancia entre hombros; (2) un algoritmo base reproducible y su comparación con líneas base clásicas mediante validación cruzada; (3) una arquitectura híbrida CNN-1D + LSTM con fusión intermedia y un protocolo de evaluación \textit{leave-one-subject-out} sobre RAVDESS; y (4) evidencia de que la cuantización a 8 bits reduce el tamaño del modelo sin afectar su salida.
+
+El resto del documento se organiza así: la Sección~II revisa los trabajos relacionados; la Sección~III describe el método propuesto; la Sección~IV presenta el protocolo experimental y los resultados; y la Sección~V resume las conclusiones y el trabajo futuro.
+
+\section{Trabajos Relacionados}
+
+\subsection{Reconocimiento de emociones con puntos clave faciales}
+Usar coordenadas de la malla facial en lugar de píxeles reduce la dimensión de la entrada y la sensibilidad a la iluminación. Siam \textit{et~al.}~\cite{siam2022} extraen puntos con MediaPipe Face Mesh, los codifican con ángulos y PCA y reportan hasta 97\,\% de exactitud con clasificadores clásicos y un perceptrón multicapa. Farkhod \textit{et~al.}~\cite{farkhod2022} adaptan la misma idea a rostros con mascarilla usando solo la parte superior de la cara. Sin embargo, cuando la evaluación se traslada a datos no controlados el rendimiento baja de forma notable: Kwon \textit{et~al.}~\cite{kwon2023} obtienen 73,7\,\% sobre FER+ con un \textit{transformer} sobre 478 puntos, y Arabian \textit{et~al.}~\cite{arabian2024}, con una red de convolución en grafos, llegan a 58,76\,\% en Aff-Wild2. Esta brecha sugiere que parte de las cifras altas responde a conjuntos actuados y particiones poco exigentes, y no solo a la calidad del modelo.
+
+\subsection{Modelado temporal y lenguaje corporal}
+Una expresión dura apenas unos segundos, por lo que analizar fotogramas aislados descarta información. Koksal y Gumus~\cite{koksal2025} calculan distancias y ángulos sobre la malla facial y los clasifican con capas ConvLSTM1D, alcanzando 93\,\% en CK+ y unos 165 fotogramas por segundo en hardware de consumo. En cuanto al cuerpo, la revisión de Noroozi \textit{et~al.}~\cite{noroozi2021} concluye que el reconocimiento afectivo a partir de gestos corporales está menos explorado que el facial y que sus representaciones siguen siendo geométricas y poco profundas. Los trabajos que fusionan ambas fuentes reportan mejoras consistentes: Wei \textit{et~al.}~\cite{wei2024} combinan un modelo espacio-temporal facial con un modelo de articulaciones corporales, y Huang \textit{et~al.}~\cite{huang2025} muestran que la fusión adaptativa rostro-cuerpo supera a los enfoques de una sola fuente. Filntisis \textit{et~al.}~\cite{filntisis2019}, uno de los pocos estudios con niños, confirman que añadir la postura mejora el reconocimiento frente a usar solo el rostro.
+
+\subsection{Visión artificial aplicada a la salud mental}
+La revisión de He \textit{et~al.}~\cite{he2022} documenta diferencias en la expresión facial de personas con depresión y el uso creciente del aprendizaje profundo para estimarla. FacialPulse~\cite{wang2024} demuestra que una red recurrente sobre puntos faciales es más rápida que las CNN~3D sin perder precisión, y Jallaglag \textit{et~al.}~\cite{jallaglag2026} reportan un F1 macro de 0,74 en DAIC-WOZ con una CNN-LSTM sobre puntos 3D. No obstante, estos trabajos se basan en entrevistas clínicas con adultos y en el rostro únicamente. Por otro lado, la literatura ética advierte que inferir emociones a partir de señales externas tiene límites teóricos y riesgos de privacidad y sesgo~\cite{stark2021,mohammad2022}, lo que exige presentar estos sistemas como apoyo y no como diagnóstico.
+
+\begin{table*}[t]
+\caption{Comparación crítica de los trabajos relacionados más cercanos}
+\label{tab:rel}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{2.3cm}p{2.6cm}p{2.7cm}p{2.4cm}p{2.3cm}p{4.2cm}@{}}
+\toprule
+Trabajo & Entrada & Modelo & Datos & Resultado & Aspecto no resuelto \\
+\midrule
+Siam \textit{et al.}~\cite{siam2022} & Malla facial (MediaPipe) & PCA + SVM / MLP & Varios conjuntos de imágenes & 97\,\% exactitud & Imagen estática, solo rostro \\
+Kwon \textit{et al.}~\cite{kwon2023} & 478 puntos faciales & \textit{Transformer} & FER+ & 73,7\,\% exactitud & Sin cuerpo ni dimensión temporal \\
+Arabian \textit{et al.}~\cite{arabian2024} & Malla facial & GCN & Aff-Wild2 & 58,76\,\% exactitud & Caída fuerte en datos reales \\
+Koksal y Gumus~\cite{koksal2025} & Distancias y ángulos faciales & ConvLSTM1D + MLP & CK+, MMI & 93\,\% / 68\,\% & Solo rostro; no orientado a salud mental \\
+Huang \textit{et al.}~\cite{huang2025} & Textura facial + esqueleto & Fusión con \textit{transformer} temporal & BRED, CAER & 81,6\,\% / 89,4\,\% & Modelo pesado basado en ResNet50 \\
+Wang \textit{et al.}~\cite{wang2024} & Puntos faciales en el tiempo & RNN bidireccional & AVEC2014 & MAE 21\,\% menor & Adultos, solo rostro \\
+Jallaglag \textit{et al.}~\cite{jallaglag2026} & Puntos faciales 3D & CNN-LSTM & DAIC-WOZ & F1 macro 0,74 & Entrevistas clínicas con adultos \\
+\midrule
+\textbf{Este trabajo} & Malla facial + postura (140 coord.) & MLP base; CNN-1D + LSTM & Simulados; RAVDESS (plan.) & 62,5\,\% (validación del flujo) & Falta evaluación con videos reales y adolescentes \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+La Tabla~\ref{tab:rel} resume los trabajos más cercanos. Se observa que los resultados más altos provienen de conjuntos actuados o controlados y que, cuando se incorpora el cuerpo, los modelos suelen depender de redes pesadas sobre la imagen completa.
+
+\subsection{Vacíos identificados}
+De la revisión se desprenden cuatro vacíos: (i) son escasos los trabajos orientados a adolescentes; (ii) la fusión de malla facial y postura con modelos ligeros es poco frecuente; (iii) muchas evaluaciones no separan sujetos entre entrenamiento y prueba, lo que infla la exactitud; y (iv) pocos estudios consideran el despliegue en hardware modesto. El presente trabajo aborda los puntos (ii) a (iv) y deja planteado el (i).
+
+\section{Método Propuesto}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=4mm and 5mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=9mm, inner sep=2pt, fill=blue!4},
+  dbox/.style={box, fill=orange!8},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (vid) {Video\\(30 fps)};
+\node[box, right=of vid] (fr) {Muestreo de\\$T{=}16$ fotogramas};
+\node[box, right=of fr, yshift=6mm] (fm) {Face Mesh\\57 puntos};
+\node[box, right=of fr, yshift=-6mm] (po) {BlazePose\\13 puntos};
+\node[box, right=of fm, yshift=-6mm] (no) {Normalización\\y aumento de datos};
+\node[dbox, right=of no, yshift=6mm] (mlp) {Algoritmo base\\MLP (por fotograma)};
+\node[dbox, right=of no, yshift=-6mm] (hyb) {Híbrido\\CNN-1D + LSTM};
+\node[box, right=of mlp, yshift=-6mm] (sm) {Softmax\\4 clases};
+\node[box, right=of sm] (al) {Alerta para\\el psicólogo};
+\draw[arr] (vid) -- (fr);
+\draw[arr] (fr) -- (fm); \draw[arr] (fr) -- (po);
+\draw[arr] (fm) -- (no); \draw[arr] (po) -- (no);
+\draw[arr] (no) -- (mlp); \draw[arr] (no) -- (hyb);
+\draw[arr] (mlp) -- (sm); \draw[arr] (hyb) -- (sm);
+\draw[arr] (sm) -- (al);
+\end{tikzpicture}
+\caption{Flujo propuesto. Cada fotograma se transforma en un vector de 140 coordenadas; el algoritmo base lo clasifica de forma independiente y el modelo híbrido procesa la secuencia completa.}
+\label{fig:flujo}
+\end{figure*}
+
+La Fig.~\ref{fig:flujo} resume el flujo. Se eligió trabajar con puntos clave porque convierten un fotograma pesado en datos matemáticos fáciles de procesar, y porque así el sistema nunca necesita guardar la imagen del adolescente.
+
+\subsection{Conjunto de datos}
+No se graban videos propios. Para el entrenamiento se define el uso de RAVDESS~\cite{ravdess2018}, que contiene 7356 grabaciones de 24 actores profesionales (12 mujeres y 12 hombres) con expresiones validadas por 247 evaluadores. Se emplean los 1440 videos de habla (60 por actor) y, por su relación con la salud mental, se agrupan en cuatro clases: \textit{neutral} (neutral y calmado), \textit{alegría}, \textit{tristeza} y \textit{miedo}, este último como indicador visual de ansiedad. Por la estructura del corpus, cada actor aporta 12 clips neutrales y 8 de cada una de las otras clases, es decir 864 clips con un leve desbalance a favor de la clase neutral.
+
+\subsection{Extracción de características}
+Cada video se muestrea en $T=16$ fotogramas equiespaciados. Sobre cada uno se aplica MediaPipe~\cite{lugaresi2019}: Face Mesh~\cite{kartynnik2019} estima 468 puntos del rostro, de los cuales se conservan 57 asociados a cejas, ojos, contorno de la boca y punta de la nariz, por ser los que más cambian con la expresión; BlazePose~\cite{bazarevsky2020} estima 33 puntos del cuerpo, de los que se conservan 13 del tren superior (nariz, ojos, orejas, comisuras, hombros, codos y muñecas), ya que en RAVDESS y en una cámara web escolar la cadera no suele estar visible. Para que el modelo no dependa de la distancia a la cámara, cada punto $\mathbf{p}_i=(x_i,y_i)$ se normaliza como
+\begin{equation}
+\tilde{\mathbf{p}}_i=\frac{\mathbf{p}_i-\mathbf{c}}{\lVert \mathbf{p}_{11}-\mathbf{p}_{12}\rVert},\qquad \mathbf{c}=\tfrac{1}{2}(\mathbf{p}_{11}+\mathbf{p}_{12}),
+\end{equation}
+donde $\mathbf{p}_{11}$ y $\mathbf{p}_{12}$ son los hombros. El resultado es un vector $\mathbf{x}_t\in\mathbb{R}^{140}$ por fotograma y una matriz $\mathbf{X}\in\mathbb{R}^{16\times140}$ por video. Para el aumento de datos se aplican, al azar, transformaciones afines sobre las coordenadas (rotación de $\pm10^\circ$, escala de $\pm10$\,\% y traslación) y el reflejo horizontal intercambiando los índices izquierdo y derecho, equivalentes a las que se aplican sobre imágenes pero mucho más baratas.
+
+\subsection{Algoritmo base: perceptrón multicapa}
+Antes de llegar a un modelo complejo se construyó un algoritmo base con Scikit-Learn~\cite{pedregosa2011}. Es una red \textit{feed-forward} con dos capas ocultas de 64 y 32 neuronas:
+\begin{align}
+\mathbf{h}_1&=\mathrm{ReLU}(\mathbf{W}_1\mathbf{x}+\mathbf{b}_1),\quad
+\mathbf{h}_2=\mathrm{ReLU}(\mathbf{W}_2\mathbf{h}_1+\mathbf{b}_2),\\
+\hat{y}_k&=\frac{e^{z_k}}{\sum_{j=1}^{4}e^{z_j}},\qquad \mathbf{z}=\mathbf{W}_3\mathbf{h}_2+\mathbf{b}_3 .
+\end{align}
+La salida Softmax entrega la probabilidad de que el fotograma pertenezca a cada clase. Los pesos se ajustan minimizando la entropía cruzada con regularización $L_2$ ($\alpha=10^{-4}$),
+\begin{equation}
+\mathcal{L}=-\frac{1}{N}\sum_{n=1}^{N}\sum_{k=1}^{4}y_{nk}\log\hat{y}_{nk}+\frac{\alpha}{2N}\sum_{l}\lVert\mathbf{W}_l\rVert_F^2 ,
+\end{equation}
+que es la generalización a $K$ clases de la log-verosimilitud de Bernoulli usada en la regresión logística. Su gradiente respecto de los logits se reduce a $\partial\mathcal{L}/\partial\mathbf{z}=\hat{\mathbf{y}}-\mathbf{y}$, y la retropropagación lo lleva hacia las capas ocultas usando la derivada de ReLU (1 si la entrada es positiva, 0 en otro caso). El optimizador es Adam~\cite{kingma2015} con hasta 300 épocas. El modelo tiene 11\,236 parámetros. Su limitación de diseño es que analiza cada fotograma por separado: si un adolescente sonríe y luego baja la mirada, no capta esa transición.
+
+\subsection{Modelo híbrido CNN-1D + LSTM}
+Para incorporar la dimensión temporal se propone una arquitectura de dos ramas con fusión intermedia. La rama facial aplica dos convoluciones 1D en el eje del tiempo (64 filtros, núcleo 3, ReLU) sobre las 114 coordenadas faciales, y la rama corporal una convolución de 32 filtros sobre las 26 coordenadas del cuerpo. Se usa convolución 1D y no 2D porque la entrada ya no es una imagen sino una serie de coordenadas; la convolución detecta patrones locales de movimiento, por ejemplo cejas que bajan o hombros que se encorvan en pocos fotogramas. Las salidas se concatenan por instante de tiempo y alimentan una LSTM~\cite{hochreiter1997} de 64 unidades, cuyas compuertas de olvido, entrada y salida permiten recordar la secuencia sin que el gradiente se desvanezca. El último estado oculto pasa a una capa densa con Softmax de cuatro clases. Se entrena con la misma entropía cruzada, Adam (tasa $10^{-3}$, lotes de 32) y parada temprana con paciencia de 10 épocas. La Tabla~\ref{tab:arq} detalla las capas; con 78\,308 parámetros, el modelo sigue siendo pequeño frente a las CNN sobre imágenes, que superan con facilidad el millón de parámetros.
+
+\begin{table}[t]
+\caption{Arquitectura del modelo híbrido propuesto ($T=16$)}
+\label{tab:arq}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llr@{}}
+\toprule
+Capa & Salida & Parámetros \\
+\midrule
+Entrada rostro / cuerpo & $16\times114$ / $16\times26$ & 0 \\
+Conv1D rostro (64, $k{=}3$) + ReLU & $16\times64$ & 21\,952 \\
+Conv1D rostro (64, $k{=}3$) + ReLU & $16\times64$ & 12\,352 \\
+Conv1D cuerpo (32, $k{=}3$) + ReLU & $16\times32$ & 2\,528 \\
+Concatenación (fusión intermedia) & $16\times96$ & 0 \\
+LSTM (64 unidades) & $64$ & 41\,216 \\
+Densa + Softmax & $4$ & 260 \\
+\midrule
+\textbf{Total} & & \textbf{78\,308} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Despliegue en hardware de gama media}
+Para que el sistema funcione con una cámara web común se aplica cuantización post-entrenamiento~\cite{jacob2018}: cada matriz de pesos se lleva a enteros de 8 bits con una escala simétrica por capa, $\mathbf{W}_q=\mathrm{round}(\mathbf{W}/s)$ con $s=\max|\mathbf{W}|/127$, y se reconstruye como $s\,\mathbf{W}_q$ en la inferencia.
+
+\subsection{Reglas de uso del prototipo}
+Dado que los usuarios finales son menores de edad, el diseño incluye tres reglas. Primero, la alerta no se emite por un fotograma ni por un video aislado, sino cuando la probabilidad de tristeza o miedo se mantiene por encima de un umbral en varias sesiones, ya que lo que interesa a la salud mental es el estado de ánimo persistente y no una expresión pasajera. Segundo, la alerta llega solo al profesional de psicología de la institución y nunca al adolescente, a sus compañeros ni al personal docente. Tercero, el sistema procesa el video en memoria y guarda únicamente las coordenadas y las probabilidades, previo consentimiento de los padres y asentimiento del estudiante.
+
+\section{Experimentación y Resultados}
+
+\subsection{Protocolo de evaluación}
+El trabajo se encuentra en la etapa en la que el flujo de entrenamiento está completo pero la extracción sobre los videos reales aún no está integrada. Por ello la experimentación se divide en dos niveles, que se declaran por separado para no mezclar sus conclusiones.
+
+\textit{Nivel 1, validación del flujo (ejecutado).} Se generaron 1000 vectores simulados de 140 dimensiones (30 informativas) en cuatro clases balanceadas, con la misma forma que la salida del extractor. Se compararon tres modelos: una línea de azar estratificada, la regresión Softmax con estandarización y el algoritmo base. Se usó la partición fija 80/20 del repositorio y, como en la literatura revisada, validación cruzada estratificada de cinco particiones; se reportan exactitud, F1 macro y exactitud de entrenamiento para diagnosticar sobreajuste. Todas las semillas se fijaron en 42.
+
+\textit{Nivel 2, evaluación con RAVDESS (planificada).} Para evitar la fuga de información de sujetos, que es la causa más común de exactitudes infladas en este campo, se usará \textit{leave-one-subject-out}: en cada una de las 24 iteraciones un actor completo queda fuera del entrenamiento. Las predicciones por fotograma del algoritmo base se agregarán por video promediando probabilidades. Se reportarán exactitud, F1 macro y exactitud balanceada por clase, y la diferencia entre modelos se contrastará con la prueba de Wilcoxon sobre las 24 iteraciones. Se incluye además una ablación: solo rostro, solo cuerpo y fusión. Los hiperparámetros se elegirán dentro de cada iteración con los actores de entrenamiento, para que el actor de prueba no influya en ninguna decisión (Algoritmo~\ref{alg:loso}).
+
+\begin{figure}[t]
+\footnotesize
+\hrule\vspace{2pt}
+\refstepcounter{algcount}\label{alg:loso}
+\textbf{Algoritmo 1:} Evaluación independiente del sujeto (LOSO)\par
+\vspace{2pt}\hrule\vspace{3pt}
+\begin{tabbing}
+xx\=xx\=xx\=\kill
+\textbf{Entrada:} clips $\{(\mathbf{X}_n,y_n,a_n)\}$ con actor $a_n\in\{1,\dots,24\}$\\
+\textbf{para} $a=1$ \textbf{hasta} 24 \textbf{hacer}\\
+\>$\mathcal{D}_{tr}\leftarrow\{n: a_n\neq a\}$, $\mathcal{D}_{te}\leftarrow\{n: a_n=a\}$\\
+\>Ajustar normalización y aumento de datos solo con $\mathcal{D}_{tr}$\\
+\>Elegir hiperparámetros con validación por actores dentro de $\mathcal{D}_{tr}$\\
+\>Entrenar el modelo con retropropagación y Adam sobre $\mathcal{D}_{tr}$\\
+\>\textbf{para cada} clip $n\in\mathcal{D}_{te}$: $\hat{y}_n\leftarrow\arg\max_k \bar{p}_{nk}$\\
+\>Guardar exactitud, F1 macro y exactitud balanceada del actor $a$\\
+\textbf{fin}\\
+\textbf{Salida:} media y desviación de las 24 iteraciones; prueba de Wilcoxon
+\end{tabbing}
+\vspace{-4pt}\hrule
+\end{figure}
+
+\subsection{Resultados del Nivel 1}
+
+\begin{table}[t]
+\caption{Resultados de la validación del flujo con datos simulados (4 clases, azar teórico = 25\,\%)}
+\label{tab:res}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+& \multicolumn{2}{c}{Partición 80/20} & \multicolumn{2}{c}{VC 5 particiones} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Modelo & Exact. & F1 & Exact. (\%) & F1 & Entren. \\
+\midrule
+Azar estratificado & 27,5 & 0,27 & 26,3 $\pm$ 3,2 & 0,26 & 25,8 \\
+Regresión Softmax & 44,0 & 0,44 & 50,5 $\pm$ 1,8 & 0,50 & 77,2 \\
+MLP base (64-32) & \textbf{60,0} & \textbf{0,60} & \textbf{62,5 $\pm$ 1,6} & \textbf{0,62} & 100,0 \\
+MLP base int8 & 60,0 & 0,60 & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.53\columnwidth]{curva_perdida.pdf}\hfill
+\includegraphics[width=0.45\columnwidth]{matriz_confusion.pdf}
+\caption{Izquierda: curva de pérdida del algoritmo base (converge en 140 épocas). Derecha: matriz de confusión en la partición de prueba (200 muestras).}
+\label{fig:res}
+\end{figure}
+
+La Tabla~\ref{tab:res} muestra que el algoritmo base reprodujo exactamente el 60,0\,\% de exactitud de la versión original del repositorio, lo que confirma que el flujo es determinista y reproducible. Frente a la regresión Softmax, que es un modelo lineal, el perceptrón multicapa mejora en 12 puntos porcentuales en validación cruzada, lo que indica que las capas ocultas con ReLU capturan relaciones no lineales entre coordenadas que un clasificador lineal no alcanza. Ambos superan con claridad al azar.
+
+La validación cruzada aporta dos observaciones. Primero, la partición única subestima levemente el rendimiento (60,0\,\% frente a 62,5\,\%), por lo que una sola partición no basta para comparar modelos. Segundo, la desviación es baja ($\pm$1,6\,\%), lo que da estabilidad a la comparación. La Fig.~\ref{fig:res} muestra que la pérdida cae de 2,6 a 0,004, y la Tabla~\ref{tab:res} que la exactitud de entrenamiento llega a 100\,\%: existe un sobreajuste marcado, una brecha de 37,5 puntos entre entrenamiento y prueba. En la matriz de confusión la clase 3 es la más difícil (sensibilidad de 0,47) y se confunde sobre todo con la clase 2. Por último, la cuantización a 8 bits produjo exactamente las mismas predicciones que el modelo original (100\,\% de coincidencia) y redujo los pesos de 43,9~KB a 11,3~KB.
+
+\subsection{Análisis de sensibilidad del algoritmo base}
+Para responder al sobreajuste se variaron el tamaño de las capas ocultas y el coeficiente $\alpha$ de la regularización $L_2$, y se probó la parada temprana, siempre con la misma validación cruzada de cinco particiones (Tabla~\ref{tab:sens}). Con $\alpha=1$ la exactitud del modelo 64-32 sube de 62,5\,\% a 72,0\,\%, y la red 128-64 llega a 77,0\,\%. La parada temprana, en cambio, empeora el resultado (56,5\,\%), porque reserva un 10\,\% del entrenamiento para validar y con solo 800 muestras esa pérdida de datos pesa más que el control de épocas.
+
+Elegir la mejor fila de la Tabla~\ref{tab:sens} con las mismas particiones con que se reporta es optimista. Por eso se repitió la búsqueda con validación cruzada anidada: en cada una de las cinco particiones externas, una búsqueda en malla con tres particiones internas eligió la configuración solo con los datos de entrenamiento. El resultado fue 75,9\,\% $\pm$ 0,7\,\% (F1 macro 0,76), y en cuatro de las cinco particiones se eligió la red 128-64 con $\alpha=3$. Esta cifra es la estimación honesta del mejor algoritmo base sobre los datos simulados. Llama la atención que la exactitud de entrenamiento siga en 100\,\% en todas las configuraciones sin parada temprana: la regularización mejora la generalización, pero el modelo aún memoriza el conjunto de entrenamiento.
+
+\begin{table}[t]
+\caption{Sensibilidad del algoritmo base a la regularización (VC de 5 particiones, datos simulados)}
+\label{tab:sens}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Configuración & Exact. (\%) & F1 macro & Entren. (\%) \\
+\midrule
+64-32, $\alpha=10^{-4}$ (original) & 62,5 $\pm$ 1,6 & 0,62 & 100,0 \\
+64-32, $\alpha=10^{-2}$ & 62,5 $\pm$ 1,3 & 0,62 & 100,0 \\
+64-32, $\alpha=1$ & 72,0 $\pm$ 2,2 & 0,72 & 100,0 \\
+64-32, $\alpha=3$ & 73,4 $\pm$ 1,8 & 0,73 & 100,0 \\
+32, $\alpha=3$ & 72,3 $\pm$ 0,8 & 0,72 & 100,0 \\
+128-64, $\alpha=10^{-4}$ & 66,7 $\pm$ 1,2 & 0,66 & 100,0 \\
+128-64, $\alpha=1$ & 77,0 $\pm$ 1,8 & 0,77 & 100,0 \\
+64-32, $\alpha=10^{-4}$, parada temprana & 56,5 $\pm$ 2,5 & 0,56 & 92,3 \\
+\midrule
+VC anidada (búsqueda en malla interna) & \textbf{75,9 $\pm$ 0,7} & \textbf{0,76} & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Costo computacional}
+Todos los experimentos se ejecutaron en Python con Scikit-Learn 1.9 sobre una CPU Intel Xeon de dos núcleos a 2,3~GHz, sin GPU. Entrenar el algoritmo base con 800 muestras tomó 0,33~s, y la predicción de un fotograma tomó en mediana 0,06~ms (mediana de 2000 repeticiones). Es decir, el clasificador no es el cuello de botella: el costo del sistema queda dominado por la extracción de puntos clave, y BlazePose ya funciona a más de 30 fotogramas por segundo en un teléfono móvil según sus autores~\cite{bazarevsky2020}. Esto respalda la justificación técnica del proyecto, que plantea usar computadoras de gama media y cámaras web estándar en colegios.
+
+\subsection{Discusión y limitaciones}
+Los resultados del Nivel~1 confirman que el flujo de datos, el entrenamiento por retropropagación, la evaluación y la cuantización funcionan de punta a punta, y dejan tres lecciones para la etapa con datos reales: la regularización $L_2$ debe ajustarse y no dejarse en su valor por defecto; la selección de hiperparámetros debe hacerse con validación anidada, que en RAVDESS corresponde a separar actores también en el nivel interno; y una sola partición fija no basta para comparar modelos. Sin embargo, es importante ser claros: \textbf{estas cifras no estiman la capacidad del sistema para reconocer emociones}. Los datos simulados no tienen estructura facial ni temporal, sus clases no corresponden a emociones y su dificultad está fijada por el generador. Por lo mismo, no es posible todavía afirmar una mejora frente al estado del arte; esa comparación corresponde al Nivel~2.
+
+Al contrastar con la literatura, se espera que la exactitud con videos reales bajo el protocolo independiente del sujeto sea menor que las cifras de 90\,\% o más reportadas con particiones aleatorias~\cite{siam2022,koksal2025}, y más cercana a lo que se observa en datos no controlados~\cite{arabian2024}. Esto no se considera un defecto del protocolo sino lo contrario: un adolescente nuevo frente a la cámara es siempre un sujeto que el modelo no vio, y la evaluación debe reflejar esa situación. Del mismo modo, la ventaja de añadir la postura que reportan~\cite{filntisis2019,huang2025} deberá comprobarse con la ablación, porque en RAVDESS el cuerpo visible se limita a la cabeza y los hombros.
+
+Existen además limitaciones de fondo. RAVDESS contiene adultos que actúan las emociones, no adolescentes en situaciones reales, por lo que un modelo entrenado ahí necesitará ajuste con datos del grupo objetivo. Las emociones actuadas son más intensas que las cotidianas, y la ansiedad no equivale a la expresión de miedo. Finalmente, trabajar con menores exige consentimiento informado de los padres, asentimiento del adolescente y supervisión de un profesional; el uso exclusivo de coordenadas, sin guardar imágenes, reduce el riesgo de privacidad, pero no elimina los riesgos de sesgo señalados en~\cite{stark2021,mohammad2022}.
+
+\section{Conclusiones y Trabajo Futuro}
+Se diseñó un sistema de visión artificial multimodal que reduce cada fotograma a 140 coordenadas de la malla facial y la postura esquelética, y se construyó un algoritmo base funcional con una red \textit{feed-forward}. En la validación del flujo, el algoritmo base alcanzó 62,5\,\% $\pm$ 1,6\,\% de exactitud en validación cruzada, superando en 12 puntos a la regresión Softmax y en 36 puntos al azar, y conservó su desempeño tras la cuantización a 8 bits con un tamaño 3,9 veces menor, lo que respalda su viabilidad en computadoras de gama media. El análisis de sensibilidad mostró que ajustar la regularización eleva la exactitud a 75,9\,\% $\pm$ 0,7\,\% bajo validación anidada. A la vez, quedó en evidencia la memorización del conjunto de entrenamiento y la incapacidad del modelo estático para interpretar la secuencia de gestos, lo que justifica la arquitectura híbrida propuesta. Respondiendo a la pregunta de investigación, el flujo es viable en hardware de gama media y el protocolo independiente del sujeto está definido, pero la capacidad de reconocer emociones reales todavía debe demostrarse.
+
+Como trabajo futuro se plantea: (1) integrar la extracción real con MediaPipe sobre RAVDESS y ejecutar el protocolo \textit{leave-one-subject-out} con la ablación rostro/cuerpo/fusión; (2) entrenar el modelo híbrido CNN-1D + LSTM y compararlo con el algoritmo base; (3) explorar un codificador temporal tipo \textit{transformer}~\cite{vaswani2017} y el ajuste de hiperparámetros con búsqueda local, como el recocido simulado; (4) evaluar con CMU-MOSEI y, con los permisos éticos correspondientes, con datos de adolescentes de colegios de Cochabamba; y (5) desarrollar el prototipo de captura en tiempo real con cámara web que despliegue alertas para el profesional de psicología. El código se encuentra en \url{https://github.com/EstebanMedrano/Proyecto-IA-Clasificacion-Emociones}.
+
+\IEEEtriggeratref{14}
+\begin{thebibliography}{00}
+\bibitem{who2025} World Health Organization, ``Mental health of adolescents,'' Fact sheet, Sep. 1, 2025. [Online]. Available: \url{https://www.who.int/news-room/fact-sheets/detail/adolescent-mental-health}
+
+\bibitem{pereira2024} R. Pereira, C. Mendes, J. Ribeiro, R. Ribeiro, R. Miragaia, N. Rodrigues, N. Costa, and A. Pereira, ``Systematic review of emotion detection with computer vision and deep learning,'' \textit{Sensors}, vol. 24, no. 11, Art. no. 3484, 2024, doi: 10.3390/s24113484.
+
+\bibitem{arabian2024} H. Arabian, T. Abdulbaki Alshirbaji, J. G. Chase, and K. Moeller, ``Emotion recognition beyond pixels: Leveraging facial point landmark meshes,'' \textit{Applied Sciences}, vol. 14, no. 8, Art. no. 3358, 2024, doi: 10.3390/app14083358.
+
+\bibitem{siam2022} A. I. Siam, N. F. Soliman, A. D. Algarni, F. E. Abd El-Samie, and A. Sedik, ``Deploying machine learning techniques for human emotion detection,'' \textit{Computational Intelligence and Neuroscience}, vol. 2022, Art. no. 8032673, 2022, doi: 10.1155/2022/8032673.
+
+\bibitem{farkhod2022} A. Farkhod, A. B. Abdusalomov, M. Mukhiddinov, and Y.-I. Cho, ``Development of real-time landmark-based emotion recognition CNN for masked faces,'' \textit{Sensors}, vol. 22, no. 22, Art. no. 8704, 2022, doi: 10.3390/s22228704.
+
+\bibitem{kwon2023} J. Kwon, K. Oh, J. Kim, O. Kwon, H. C. Kang, and S. K. Yoo, ``Facial emotion recognition using landmark coordinate features,'' in \textit{Proc. IEEE Int. Conf. Bioinformatics and Biomedicine (BIBM)}, 2023, pp. 4916--4918.
+
+\bibitem{koksal2025} T. E. Koksal and A. Gumus, ``Deep learning-based real-time sequential facial expression analysis using geometric features,'' arXiv:2512.05669, 2025.
+
+\bibitem{noroozi2021} F. Noroozi, C. A. Corneanu, D. Kamińska, T. Sapiński, S. Escalera, and G. Anbarjafari, ``Survey on emotional body gesture recognition,'' \textit{IEEE Trans. Affective Computing}, vol. 12, no. 2, pp. 505--523, 2021, doi: 10.1109/TAFFC.2018.2874986.
+
+\bibitem{wei2024} J. Wei, G. Hu, X. Yang, A. T. Luu, and Y. Dong, ``Learning facial expression and body gesture visual information for video emotion recognition,'' \textit{Expert Systems with Applications}, vol. 237, Art. no. 121419, 2024, doi: 10.1016/j.eswa.2023.121419.
+
+\bibitem{huang2025} Z. Huang, D. Zhang, F. Ren, M. Hu, J. Liu, and H. Yu, ``SG-TE: Spatial guidance and temporal enhancement network for facial-bodily emotion recognition,'' \textit{CAAI Trans. Intelligence Technology}, vol. 10, no. 3, pp. 871--890, 2025.
+
+\bibitem{filntisis2019} P. P. Filntisis, N. Efthymiou, P. Koutras, G. Potamianos, and P. Maragos, ``Fusing body posture with facial expressions for joint recognition of affect in child--robot interaction,'' \textit{IEEE Robotics and Automation Letters}, vol. 4, no. 4, pp. 4011--4018, 2019.
+
+\bibitem{he2022} L. He \textit{et al.}, ``Deep learning for depression recognition with audiovisual cues: A review,'' \textit{Information Fusion}, vol. 80, pp. 56--86, 2022, doi: 10.1016/j.inffus.2021.10.012.
+
+\bibitem{wang2024} R. Wang \textit{et al.}, ``FacialPulse: An efficient RNN-based depression detection via temporal facial landmarks,'' in \textit{Proc. 32nd ACM Int. Conf. Multimedia (MM)}, 2024, pp. 311--320, doi: 10.1145/3664647.3681546.
+
+\bibitem{jallaglag2026} A. Jallaglag \textit{et al.}, ``Lightweight depression detection using 3D facial landmark pseudo-images and CNN-LSTM on DAIC-WOZ and E-DAIC,'' \textit{BioMedInformatics}, vol. 6, no. 1, Art. no. 8, 2026.
+
+\bibitem{stark2021} L. Stark and J. Hoey, ``The ethics of emotion in artificial intelligence systems,'' in \textit{Proc. ACM Conf. Fairness, Accountability, and Transparency (FAccT)}, 2021, pp. 782--793, doi: 10.1145/3442188.3445939.
+
+\bibitem{mohammad2022} S. M. Mohammad, ``Ethics sheet for automatic emotion recognition and sentiment analysis,'' \textit{Computational Linguistics}, vol. 48, no. 2, pp. 239--278, 2022, doi: 10.1162/coli\_a\_00433.
+
+\bibitem{ravdess2018} S. R. Livingstone and F. A. Russo, ``The Ryerson Audio-Visual Database of Emotional Speech and Song (RAVDESS): A dynamic, multimodal set of facial and vocal expressions in North American English,'' \textit{PLoS ONE}, vol. 13, no. 5, Art. no. e0196391, 2018, doi: 10.1371/journal.pone.0196391.
+
+\bibitem{lugaresi2019} C. Lugaresi \textit{et al.}, ``MediaPipe: A framework for building perception pipelines,'' arXiv:1906.08172, 2019.
+
+\bibitem{kartynnik2019} Y. Kartynnik, A. Ablavatski, I. Grishchenko, and M. Grundmann, ``Real-time facial surface geometry from monocular video on mobile GPUs,'' arXiv:1907.06724, 2019.
+
+\bibitem{bazarevsky2020} V. Bazarevsky, I. Grishchenko, K. Raveendran, T. Zhu, F. Zhang, and M. Grundmann, ``BlazePose: On-device real-time body pose tracking,'' in \textit{CVPR Workshop on Computer Vision for Augmented and Virtual Reality}, 2020, arXiv:2006.10204.
+
+\bibitem{pedregosa2011} F. Pedregosa \textit{et al.}, ``Scikit-learn: Machine learning in Python,'' \textit{J. Machine Learning Research}, vol. 12, pp. 2825--2830, 2011.
+
+\bibitem{kingma2015} D. P. Kingma and J. Ba, ``Adam: A method for stochastic optimization,'' in \textit{Proc. Int. Conf. Learning Representations (ICLR)}, 2015.
+
+\bibitem{hochreiter1997} S. Hochreiter and J. Schmidhuber, ``Long short-term memory,'' \textit{Neural Computation}, vol. 9, no. 8, pp. 1735--1780, 1997.
+
+\bibitem{jacob2018} B. Jacob \textit{et al.}, ``Quantization and training of neural networks for efficient integer-arithmetic-only inference,'' in \textit{Proc. IEEE/CVF Conf. Computer Vision and Pattern Recognition (CVPR)}, 2018, pp. 2704--2713.
+
+\bibitem{vaswani2017} A. Vaswani \textit{et al.}, ``Attention is all you need,'' in \textit{Advances in Neural Information Processing Systems (NeurIPS)}, vol. 30, 2017.
+\end{thebibliography}
+
+\end{document}

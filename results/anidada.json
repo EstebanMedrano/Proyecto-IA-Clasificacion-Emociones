@@ -1,0 +1,12 @@
+{
+ "acc": 0.7590000000000001,
+ "std": 0.006633249580710806,
+ "f1": 0.7578843106929227,
+ "chosen": [
+  "{'alpha': 3.0, 'hidden_layer_sizes': (128, 64)}",
+  "{'alpha': 1.0, 'hidden_layer_sizes': (128, 64)}",
+  "{'alpha': 3.0, 'hidden_layer_sizes': (128, 64)}",
+  "{'alpha': 3.0, 'hidden_layer_sizes': (128, 64)}",
+  "{'alpha': 3.0, 'hidden_layer_sizes': (128, 64)}"
+ ]
+}
